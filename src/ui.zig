@@ -355,6 +355,10 @@ pub fn init() void {
     _ = c.noecho();
     _ = c.curs_set(0);
     _ = c.keypad(c.stdscr, true);
+    // ShiftSelect: most terminals send these for Shift+Up/Down, but not every
+    // terminfo entry maps them, so register them explicitly.
+    _ = c.define_key("\x1b[1;2A", c.KEY_SR);
+    _ = c.define_key("\x1b[1;2B", c.KEY_SF);
 
     _ = c.start_color();
     _ = c.use_default_colors();

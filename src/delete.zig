@@ -20,12 +20,44 @@ var confirm: enum { yes, no, ignore } = .no;
 var error_option: enum { abort, ignore, all } = .abort;
 var error_code: anyerror = undefined;
 
+// ShiftSelect: the items to delete when several were selected at once, all
+// direct children of `parent`. Empty when deleting a single item.
+var multi: std.ArrayListUnmanaged(*model.Entry) = .empty;
+var multi_has_dir: bool = false;
+
 pub fn setup(p: *model.Dir, e: *model.Entry, n: ?*model.Entry) void {
+    multi.clearRetainingCapacity();
     parent = p;
     entry = e;
     next_sel = n;
     state = if (main.config.confirm_delete) .confirm else .busy;
     confirm = .no;
+}
+
+// ShiftSelect: prepare to delete every non-null item in `items` (all children
+// of `p`) behind a single confirmation. Falls back to the regular single-item
+// prompt when only one item is selected. Returns false if there is nothing to
+// delete.
+pub fn setupMulti(p: *model.Dir, items: []const ?*model.Entry, n: ?*model.Entry) bool {
+    multi.clearRetainingCapacity();
+    multi_has_dir = false;
+    for (items) |item| {
+        const e = item orelse continue; // skip the "/.." parent entry
+        multi.append(main.allocator, e) catch unreachable;
+        if (e.pack.etype == .dir) multi_has_dir = true;
+    }
+    if (multi.items.len == 0) return false;
+    const first = multi.items[0];
+    if (multi.items.len == 1) {
+        setup(p, first, n);
+        return true;
+    }
+    parent = p;
+    entry = first;
+    next_sel = n;
+    state = if (main.config.confirm_delete) .confirm else .busy;
+    confirm = .no;
+    return true;
 }
 
 
@@ -129,6 +161,9 @@ pub fn delete() ?*model.Entry {
     if (main.state != .delete)
         return entry;
 
+    if (multi.items.len > 0)
+        return deleteMulti();
+
     // Find the pointer to this entry
     const e = entry;
     var it = &parent.sub.ptr;
@@ -154,11 +189,88 @@ pub fn delete() ?*model.Entry {
     }
 }
 
+// ShiftSelect: delete every item in `multi`, one after another, after the
+// single confirmation. Stops early if the user aborts. Returns the item that
+// should be selected in the browser.
+fn deleteMulti() ?*model.Entry {
+    defer multi.clearRetainingCapacity();
+    const top = parent;
+    var keep_sel: ?*model.Entry = null; // first selected item that still exists
+    var need_refresh = false;
+
+    var path: std.ArrayListUnmanaged(u8) = .empty;
+    defer path.deinit(main.allocator);
+
+    for (multi.items) |e| {
+        if (main.state != .delete) { // aborted: this and later items were left alone
+            if (keep_sel == null) keep_sel = e;
+            break;
+        }
+        parent = top;
+        entry = e;
+
+        var it = &top.sub.ptr;
+        while (it.*) |n| : (it = &n.next.ptr)
+            if (n == e)
+                break;
+        if (it.* == null) continue;
+
+        path.clearRetainingCapacity();
+        top.fmtPath(main.allocator, true, &path);
+        if (path.items.len == 0 or path.items[path.items.len-1] != '/')
+            path.append(main.allocator, '/') catch unreachable;
+        path.appendSlice(main.allocator, e.name()) catch unreachable;
+
+        if (main.config.delete_command.len == 0) {
+            _ = deleteItem(std.fs.cwd(), util.arrayListBufZ(&path, main.allocator), it);
+            if (it.* == e and keep_sel == null) keep_sel = e;
+        } else if (!deleteCmd(util.arrayListBufZ(&path, main.allocator), it)) {
+            if (keep_sel == null) keep_sel = it.*;
+            // deleteCmd() asks for a rescan when a directory is still there;
+            // do that once for the whole directory after the loop instead.
+            if (main.state == .refresh) {
+                need_refresh = true;
+                main.state = .delete;
+            }
+        }
+    }
+    parent = top;
+    model.inodes.addAllStats();
+
+    if (need_refresh and main.state == .delete) {
+        main.state = .refresh;
+        sink.global.sink = .mem;
+        mem_sink.global.root = top;
+    }
+    return keep_sel orelse next_sel;
+}
+
 fn drawConfirm() void {
     browser.draw();
     const box = ui.Box.create(6, 60, "Confirm delete");
     box.move(1, 2);
-    if (main.config.delete_command.len == 0) {
+    if (multi.items.len > 0) {
+        // ShiftSelect: one prompt for all selected items.
+        if (main.config.delete_command.len == 0) {
+            ui.addstr("Are you sure you want to delete the ");
+            ui.addnum(.default, multi.items.len);
+            ui.addstr(" selected items");
+            if (!multi_has_dir)
+                ui.addch('?')
+            else {
+                box.move(2, 18);
+                ui.addstr("and all of their contents?");
+            }
+        } else {
+            ui.addstr("Are you sure you want to run \"");
+            ui.addstr(ui.shorten(ui.toUtf8(main.config.delete_command), 25));
+            ui.addch('"');
+            box.move(2, 4);
+            ui.addstr("on the ");
+            ui.addnum(.default, multi.items.len);
+            ui.addstr(" selected items?");
+        }
+    } else if (main.config.delete_command.len == 0) {
         ui.addstr("Are you sure you want to delete \"");
         ui.addstr(ui.shorten(ui.toUtf8(entry.name()), 21));
         ui.addch('"');

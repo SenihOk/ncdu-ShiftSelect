@@ -34,6 +34,31 @@ var dir_loading: u64 = 0;
 // Index into dir_items that is currently selected.
 var cursor_idx: usize = 0;
 
+// ShiftSelect: index into dir_items where the current Shift+Up/Down selection
+// started, or null if nothing is selected. The selection covers every item
+// between this anchor and cursor_idx, inclusive. Any key other than
+// Shift+Up/Down or 'd' clears it.
+var select_anchor: ?usize = null;
+
+const SelRange = struct { lo: usize, hi: usize };
+
+fn selectionRange() ?SelRange {
+    const a = select_anchor orelse return null;
+    if (a >= dir_items.items.len) return null;
+    return .{ .lo = @min(a, cursor_idx), .hi = @max(a, cursor_idx) };
+}
+
+fn isSelected(idx: usize) bool {
+    const r = selectionRange() orelse return false;
+    return idx >= r.lo and idx <= r.hi;
+}
+
+fn shiftSelect(ch: i32) void {
+    if (dir_items.items.len == 0) return;
+    if (select_anchor == null) select_anchor = cursor_idx;
+    _ = keyInputSelection(if (ch == c.KEY_SR) c.KEY_UP else c.KEY_DOWN, &cursor_idx, dir_items.items.len, 0);
+}
+
 const View = struct {
     // Index into dir_items, indicates which entry is displayed at the top of the view.
     // This is merely a suggestion, it will be adjusted upon drawing if it's
@@ -122,6 +147,7 @@ fn sortLt(_: void, ap: ?*model.Entry, bp: ?*model.Entry) bool {
 // - dir_items changes (i.e. from loadDir())
 // - files in this dir have changed in a way that affects their ordering
 fn sortDir(next_sel: u64) void {
+    select_anchor = null; // item order changes, so the selection would no longer make sense
     // No need to sort the first item if that's the parent dir reference,
     // excluding that allows sortLt() to ignore null values.
     const lst = dir_items.items[(if (dir_items.items.len > 0 and dir_items.items[0] == null) @as(usize, 1) else 0)..];
@@ -138,6 +164,7 @@ pub fn loadDir(next_sel: u64) void {
     // causes the screen to flicker a bit when the loading indicator is drawn.
     // Should we keep the old listing around?
     main.event_delay_timer.reset();
+    select_anchor = null;
     _ = dir_alloc.reset(.free_all);
     dir_items.shrinkRetainingCapacity(0);
     dir_refs.shrinkRetainingCapacity(0);
@@ -682,6 +709,7 @@ const help = struct {
                   "C", "Sort by items (ascending/descending)",
                   "M", "Sort by mtime (-e flag)",
                   "d", "Delete selected file or directory",
+        "shift+up/dn", "Select multiple items to delete",
                   "t", "Toggle dirs before files when sorting",
                   "g", "Show percentage and/or graph",
                   "u", "Show/hide hard link shared sizes",
@@ -860,9 +888,9 @@ pub fn draw() void {
         var row = Row{
             .row = i+2,
             .item = dir_items.items[i+current_view.top],
-            .bg = if (i+current_view.top == cursor_idx) .sel else .default,
+            .bg = if (i+current_view.top == cursor_idx or isSelected(i+current_view.top)) .sel else .default,
         };
-        if (row.bg == .sel) sel_row = i+2;
+        if (i+current_view.top == cursor_idx) sel_row = i+2;
         row.draw();
     }
 
@@ -873,6 +901,26 @@ pub fn draw() void {
     if (dir_loading > 0) {
         ui.addstr(" Loading... ");
         ui.addnum(.hd, dir_loading);
+    } else if (selectionRange()) |r| {
+        // ShiftSelect: summarize the selection instead of the directory totals.
+        var count: u64 = 0;
+        var size: u64 = 0;
+        for (dir_items.items[r.lo..r.hi+1]) |item| {
+            const e = item orelse continue;
+            count += 1;
+            size +|= if (main.config.show_blocks) util.blocksToSize(e.pack.blocks) else e.size;
+        }
+        ui.style(.bold_hd);
+        ui.addstr(" Selected: ");
+        ui.addnum(.hd, count);
+        ui.addstr(if (count == 1) " item, " else " items, ");
+        ui.addsize(.hd, size);
+        ui.style(.hd);
+        ui.addstr("   Press ");
+        ui.style(.key_hd);
+        ui.addch('d');
+        ui.style(.hd);
+        ui.addstr(" to delete, any other key to cancel");
     } else {
         ui.addch(if (main.config.show_blocks) '*' else ' ');
         ui.style(if (main.config.show_blocks) .bold_hd else .hd);
@@ -942,6 +990,14 @@ pub fn keyInput(ch: i32) void {
         return;
     }
 
+    // ShiftSelect: Shift+Up/Down extends the selection and 'd' deletes it;
+    // every other key clears it first and then does its usual thing.
+    if (state == .main or state == .info) switch (ch) {
+        c.KEY_SR, c.KEY_SF => return shiftSelect(ch),
+        'd' => {},
+        else => select_anchor = null,
+    };
+
     switch (state) {
         .main => {}, // fallthrough
         .quit => return quit.keyInput(ch),
@@ -980,7 +1036,15 @@ pub fn keyInput(ch: i32) void {
                 message = &.{"File deletion is disabled.", "Re-run with --enable-delete to enable this option."}
             else if (!main.config.can_delete.?)
                 message = &.{"File deletion is disabled."}
-            else if (dir_items.items[cursor_idx]) |e| {
+            else if (selectionRange()) |r| {
+                // ShiftSelect: one confirmation for every selected item.
+                const next =
+                    if (r.hi+1 < dir_items.items.len) dir_items.items[r.hi+1]
+                    else if (r.lo == 0) null
+                    else dir_items.items[r.lo-1];
+                if (delete.setupMulti(dir_parent, dir_items.items[r.lo..r.hi+1], next))
+                    main.state = .delete;
+            } else if (dir_items.items[cursor_idx]) |e| {
                 main.state = .delete;
                 const next =
                     if (cursor_idx+1 < dir_items.items.len) dir_items.items[cursor_idx+1]
