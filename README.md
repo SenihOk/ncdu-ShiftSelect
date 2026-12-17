@@ -63,6 +63,25 @@ either put `$(brew --prefix zig@0.15)/bin` on your `PATH` or pass
 
 ## Install
 
+### Homebrew (macOS and Linux)
+
+```
+brew tap senihok/tap
+brew trust senihok/tap
+
+# Use the fork as your ncdu (installs ncdu-ss and ncdu):
+brew install senihok/tap/ncdu-ss
+
+# Or keep the official ncdu and add the fork as ncdu-ss only:
+brew install senihok/tap/ncdu-shiftselect
+```
+
+`ncdu-ss` conflicts with Homebrew's own `ncdu`: if that is installed, Homebrew
+stops with a message and changes nothing. See
+[SenihOk/homebrew-tap](https://github.com/SenihOk/homebrew-tap) for details.
+
+### From source
+
 ```
 git clone https://github.com/SenihOk/ncdu-ShiftSelect.git
 cd ncdu-ShiftSelect
