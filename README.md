@@ -56,9 +56,9 @@ C version (1.x).
 - ncurses
 - libzstd
 
-On macOS with Homebrew: `brew install zig@0.15 zstd` (macOS already ships
-ncurses). `zig@0.15` is
-keg-only, so either put `$(brew --prefix zig@0.15)/bin` on your `PATH` or pass
+On macOS with Homebrew: `brew install zig@0.15 zstd pkgconf` (macOS already
+ships ncurses; `pkg-config` is needed to find it). `zig@0.15` is keg-only, so
+either put `$(brew --prefix zig@0.15)/bin` on your `PATH` or pass
 `ZIG=$(brew --prefix zig@0.15)/bin/zig` to `make`.
 
 ## Install
@@ -70,8 +70,32 @@ make
 sudo make install PREFIX=/usr/local
 ```
 
-This installs the binary as `ncdu`, replacing any other ncdu in the same
-location. You can also just run `zig build` and use `zig-out/bin/ncdu`
+The program is installed as **`ncdu-ss`** (man page: `man ncdu-ss`), so it
+never overwrites an ncdu you already have. On top of that, `make install`
+adds an `ncdu` → `ncdu-ss` symlink **only if no other ncdu is found**:
+
+- No ncdu on your system: you can run this fork as `ncdu` or `ncdu-ss`.
+- ncdu already installed (Homebrew, apt, ...): it is left alone, and you run
+  this fork as `ncdu-ss`.
+
+You can override the check with `NCDU_LINK`:
+
+| Setting             | Behaviour                                                        |
+| ------------------- | ---------------------------------------------------------------- |
+| `NCDU_LINK=auto`    | Default. Link only if no `ncdu` is on `PATH` or in the bin dir   |
+| `NCDU_LINK=yes`     | Link even if another ncdu exists elsewhere on `PATH`             |
+| `NCDU_LINK=no`      | Never create the `ncdu` link                                     |
+
+An existing `ncdu` file in the install directory is never overwritten, even
+with `NCDU_LINK=yes`. `sudo make uninstall` removes `ncdu-ss`, and removes the
+`ncdu` link only if it still points to `ncdu-ss`.
+
+The check happens once, at install time. If you install the official ncdu
+later, which one `ncdu` runs depends on the order of your `PATH`; `ncdu-ss`
+always runs this fork. Note that `sudo` may use a different `PATH` than your
+shell, so if an ncdu you have isn't detected, use `NCDU_LINK=no`.
+
+You can also skip installing: run `zig build` and use `zig-out/bin/ncdu`
 directly.
 
 ## Credits and license

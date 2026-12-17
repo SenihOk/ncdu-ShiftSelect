@@ -25,24 +25,57 @@ debug:
 clean:
 	rm -rf zig-cache zig-out
 
+# ncdu-ShiftSelect: the binary and man page are installed as "ncdu-ss" so they
+# never overwrite an existing ncdu. An "ncdu" -> "ncdu-ss" symlink is added
+# depending on NCDU_LINK:
+#   auto (default): only if no ncdu is found on PATH or in BINDIR
+#   yes:            unless a different ncdu already exists in BINDIR
+#   no:             never
+# An existing file that isn't our own symlink is never overwritten, and
+# uninstall only removes the symlinks if they still point to ncdu-ss.
+NCDU_LINK ?= auto
+
 install: install-bin install-doc
 
 install-bin: release
 	mkdir -p ${BINDIR}
-	install -m0755 zig-out/bin/ncdu ${BINDIR}/
+	install -m0755 zig-out/bin/ncdu ${BINDIR}/ncdu-ss
+	@if [ -e "${BINDIR}/ncdu" ] || [ -L "${BINDIR}/ncdu" ]; then \
+		if [ "`readlink "${BINDIR}/ncdu"`" = ncdu-ss ]; then \
+			echo "ncdu symlink already present: ${BINDIR}/ncdu -> ncdu-ss"; \
+		else \
+			echo "Not linking ncdu: ${BINDIR}/ncdu already exists. Run this fork as ncdu-ss."; \
+		fi; \
+	elif [ "${NCDU_LINK}" = no ]; then \
+		echo "Not linking ncdu (NCDU_LINK=no). Run this fork as ncdu-ss."; \
+	elif [ "${NCDU_LINK}" = auto ] && command -v ncdu >/dev/null 2>&1; then \
+		echo "Not linking ncdu: found an existing one at `command -v ncdu`. Run this fork as ncdu-ss."; \
+	else \
+		ln -s ncdu-ss "${BINDIR}/ncdu" && echo "Linked ${BINDIR}/ncdu -> ncdu-ss"; \
+	fi
 
 install-doc:
 	mkdir -p ${MANDIR}
-	install -m0644 ncdu.1 ${MANDIR}/
+	install -m0644 ncdu.1 ${MANDIR}/ncdu-ss.1
+	@if [ "`readlink "${BINDIR}/ncdu" 2>/dev/null`" = ncdu-ss ] \
+		&& ! [ -e "${MANDIR}/ncdu.1" ] && ! [ -L "${MANDIR}/ncdu.1" ]; then \
+		ln -s ncdu-ss.1 "${MANDIR}/ncdu.1" && echo "Linked ${MANDIR}/ncdu.1 -> ncdu-ss.1"; \
+	fi
 
 uninstall: uninstall-bin uninstall-doc
 
 # XXX: Ideally, these would also remove the directories created by 'install' if they are empty.
 uninstall-bin:
-	rm -f ${BINDIR}/ncdu
+	rm -f ${BINDIR}/ncdu-ss
+	@if [ "`readlink "${BINDIR}/ncdu" 2>/dev/null`" = ncdu-ss ]; then \
+		rm -f "${BINDIR}/ncdu" && echo "Removed ${BINDIR}/ncdu symlink"; \
+	fi
 
 uninstall-doc:
-	rm -f ${MANDIR}/ncdu.1
+	rm -f ${MANDIR}/ncdu-ss.1
+	@if [ "`readlink "${MANDIR}/ncdu.1" 2>/dev/null`" = ncdu-ss.1 ]; then \
+		rm -f "${MANDIR}/ncdu.1" && echo "Removed ${MANDIR}/ncdu.1 symlink"; \
+	fi
 
 dist:
 	rm -f ncdu-${NCDU_VERSION}.tar.gz
